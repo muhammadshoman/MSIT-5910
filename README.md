@@ -7,7 +7,7 @@ Automated, event-driven vulnerability detection pipeline linking Microsoft Entra
 - `design/`: Canonical JSON event schemas (`onboarding_event.schema.json`) and system architecture diagrams.
 - `docs/`: Functional/Non-Functional Requirements (FR/NFR) matrix and Unit 4 demo verification notes.
 
-## Quick Start (Unit 4 Demo Setup)
+## Quick Start (Demo Setup)
 ```bash
 python -m venv .venv
 source .venv/bin/activate  # Windows: .venv\Scripts\activate
