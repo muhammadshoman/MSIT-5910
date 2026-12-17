@@ -1,19 +1,19 @@
-# Hybrid-Cloud Automated Vulnerability Detection Orchestrator
+# Hybrid Vulnerability Orchestrator (MSIT 5910)
 
-Automated, event-driven vulnerability detection pipeline linking Microsoft Entra ID and MDM onboarding triggers to hybrid-cloud vulnerability scanners, deterministic CVE deduplication, and a read-only triage dashboard.
+Event-driven prototype for ingesting signed onboarding webhooks, selecting environment-scoped vulnerability scan profiles, deduplicating multi-scanner CVE findings, and displaying prioritized triage metrics.
 
-## Repository Structure
-- `src/`: FastAPI ingestion gateway, HMAC verifier, async queue worker, deterministic CVE deduplicator, and triage UI.
-- `design/`: Canonical JSON event schemas (`onboarding_event.schema.json`) and system architecture diagrams.
-- `docs/`: Functional/Non-Functional Requirements (FR/NFR) matrix and Unit 4 demo verification notes.
+## Repository Layout
+- `src/main.py` — FastAPI application, SQLite schema, HMAC verification, scan profile routing, CVE deduplication, and triage dashboard.
+- `src/demo_runner.py` — End-to-end validation script for signature rejection, signed onboarding, and alert deduplication.
+- `src/requirements.txt` — Python dependencies.
+- `tests/test_orchestrator.py` — PyTest unit tests for signature checks, profile routing, schema validation, and deduplication.
+- `design/architecture_notes.md` — Module design summary.
+- `docs/unit4_demo_notes.md` — Local execution instructions.
 
-## Quick Start (Demo Setup)
-```bash
+## Quick Start (PowerShell)
+```powershell
 python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
-pip install -r src/requirements.txt
-export WEBHOOK_HMAC_SECRET="demo-secret-key-change-me"
-uvicorn src.main:app --reload --port 8000
+.\.venv\Scripts\Activate.ps1
+pip install -r src\requirements.txt
+uvicorn src.main:app --reload --host 127.0.0.1 --port 8000
 ```
-
-Open `http://127.0.0.1:8000/` in your browser for the read-only Triage Dashboard, or run `python src/demo_runner.py` in a second terminal to simulate invalid HMAC rejection, valid Entra ID/MDM onboarding triggers, and duplicate CVE consolidation.
