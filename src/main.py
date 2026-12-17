@@ -125,9 +125,17 @@ async def ingest_onboarding_event(
         ON CONFLICT(asset_uuid) DO UPDATE SET
             hostname=excluded.hostname,
             ip_address=excluded.ip_address,
-            environment=excluded.environment
+            environment=excluded.environment,
+            criticality_weight=excluded.criticality_weight
         """,
-        (payload.asset_uuid, payload.hostname, payload.ip_address, payload.environment, payload.criticality_weight, now_iso),
+        (
+            payload.asset_uuid,
+            payload.hostname,
+            payload.ip_address,
+            payload.environment,
+            payload.criticality_weight,
+            now_iso,
+        ),
     )
     cur.execute(
         """
@@ -164,7 +172,7 @@ def ingest_scanner_finding(finding: ScannerFinding):
         scanners = sorted(set(json.loads(existing["scanners"]) + [finding.scanner_name]))
         raw_count = existing["raw_alert_count"] + 1
     else:
-        scanners = [finding.scanner_name]
+        scanners = sorted({finding.scanner_name})
         raw_count = 1
 
     composite_score = round(finding.cvss_score * weight, 2)
@@ -173,11 +181,20 @@ def ingest_scanner_finding(finding: ScannerFinding):
         INSERT INTO vulnerabilities (dedup_key, asset_uuid, cve_id, cvss_score, composite_score, scanners, raw_alert_count, status)
         VALUES (?, ?, ?, ?, ?, ?, ?, 'OPEN')
         ON CONFLICT(dedup_key) DO UPDATE SET
+            cvss_score=excluded.cvss_score,
             scanners=excluded.scanners,
             raw_alert_count=excluded.raw_alert_count,
             composite_score=excluded.composite_score
         """,
-        (dedup_key, finding.asset_uuid, finding.cve_id, finding.cvss_score, composite_score, json.dumps(scanners), raw_count),
+        (
+            dedup_key,
+            finding.asset_uuid,
+            finding.cve_id,
+            finding.cvss_score,
+            composite_score,
+            json.dumps(scanners),
+            raw_count,
+        ),
     )
     conn.commit()
     conn.close()
@@ -210,7 +227,7 @@ def triage_dashboard():
     reduction = round(((total_raw - dedup_count) / total_raw) * 100, 1) if total_raw else 0.0
 
     vuln_rows = "".join(
-        f"<tr><td>{v['hostname']} ({v['asset_uuid']})</td><td>{v['environment']}</td>"
+        f"<tr><td>{v['hostname'] or 'Unmatched Host'} ({v['asset_uuid']})</td><td>{v['environment'] or 'unassigned'}</td>"
         f"<td><strong>{v['cve_id']}</strong></td><td>{v['cvss_score']}</td>"
         f"<td><strong>{v['composite_score']}</strong></td><td>{', '.join(json.loads(v['scanners']))}</td>"
         f"<td>{v['raw_alert_count']} -> 1</td></tr>"
@@ -236,7 +253,7 @@ def triage_dashboard():
         th {{ background: #1e3a8a; color: white; }}
     </style></head>
     <body>
-        <h1>           Vulnerability Triage Dashboard</h1>
+        <h1>Hybrid Vulnerability Triage Dashboard</h1>
         <div class="cards">
             <div class="card"><strong>Onboarded Assets:</strong> {len(assets)}</div>
             <div class="card"><strong>Raw Alerts Ingested:</strong> {total_raw}</div>
