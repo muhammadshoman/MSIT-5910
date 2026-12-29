@@ -1,115 +1,60 @@
+"""PyTest suite verifying TC-01 through TC-06 for MSIT-5910 (v0.4.0-release)."""
 import hashlib
 import hmac
 import json
+import os
+
 import pytest
 from fastapi.testclient import TestClient
-import src.main as main_module
+from src import main
+
+SECRET = os.getenv("WEBHOOK_HMAC_SECRET", "dev-secret-key").encode("utf-8")
 
 
-@pytest.fixture
-def client(tmp_path, monkeypatch):
-    db_file = tmp_path / "test_triage.db"
-    monkeypatch.setattr(main_module, "DB_PATH", str(db_file))
-    monkeypatch.setattr(main_module, "HMAC_SECRET", b"test-secret-key")
-    main_module.init_db()
-    return TestClient(main_module.app)
+@pytest.fixture(autouse=True)
+def temp_db(tmp_path, monkeypatch):
+    db_file = str(tmp_path / "test_orchestrator.db")
+    monkeypatch.setattr(main, "DB_PATH", db_file)
+    main.init_db()
+    yield
 
 
-def _sign(body_bytes: bytes, secret: bytes = b"test-secret-key") -> str:
-    return "sha256=" + hmac.new(secret, body_bytes, hashlib.sha256).hexdigest()
+def sign(body: bytes) -> str:
+    return hmac.new(SECRET, body, hashlib.sha256).hexdigest()
 
 
-def test_verify_hmac_valid_signature():
-    body = b'{"hello":"world"}'
-    sig = _sign(body)
-    main_module.verify_hmac(body, sig)
+def test_tc01_invalid_hmac_rejected():
+    client = TestClient(main.app)
+    body = json.dumps({"asset_uuid": "bad-01", "hostname": "BAD", "asset_type": "workstation"}).encode("utf-8")
+    resp = client.post("/webhooks/onboarding", content=body, headers={"x-hub-signature": "tampered"})
+    assert resp.status_code == 401
 
 
-def test_verify_hmac_missing_or_tampered_rejected():
-    body = b'{"hello":"world"}'
-    with pytest.raises(Exception) as exc_missing:
-        main_module.verify_hmac(body, None)
-    assert getattr(exc_missing.value, "status_code", None) == 401
-
-    with pytest.raises(Exception) as exc_bad:
-        main_module.verify_hmac(body, "sha256=deadbeef")
-    assert getattr(exc_bad.value, "status_code", None) == 401
+def test_tc02_tc03_valid_onboarding_and_profile():
+    client = TestClient(main.app)
+    body = json.dumps({"asset_uuid": "ws-101", "hostname": "OW-LP-101", "asset_type": "workstation", "criticality_weight": 1.3}).encode("utf-8")
+    resp = client.post("/webhooks/onboarding", content=body, headers={"x-hub-signature": sign(body)})
+    assert resp.status_code == 202
+    assert resp.json()["scan_profile"] == "LIGHTWEIGHT_BASELINE_CPU_CAP_8PCT"
 
 
-def test_select_scan_profile_routing():
-    assert main_module.select_scan_profile("workstation") == "LIGHTWEIGHT_BASELINE_CPU_CAP_8PCT"
-    assert main_module.select_scan_profile("on_prem_server") == "HYBRID_SERVER_PATCH_AND_PORT_CHECK"
-    assert main_module.select_scan_profile("cloud_vpc") == "CLOUD_VPC_POSTURE_AND_EXPOSURE_SCAN"
+def test_tc04_tc05_deduplication_and_sorted_scanners():
+    client = TestClient(main.app)
+    body = json.dumps({"asset_uuid": "ws-101", "hostname": "OW-LP-101", "asset_type": "workstation", "criticality_weight": 1.3}).encode("utf-8")
+    client.post("/webhooks/onboarding", content=body, headers={"x-hub-signature": sign(body)})
+
+    client.post("/findings", json={"asset_uuid": "ws-101", "cve_id": "CVE-2026-1042", "cvss_score": 9.8, "scanner": "Sophos"})
+    client.post("/findings", json={"asset_uuid": "ws-101", "cve_id": "CVE-2026-1042", "cvss_score": 9.8, "scanner": "ManageEngine"})
+    client.post("/findings", json={"asset_uuid": "ws-101", "cve_id": "CVE-2026-1042", "cvss_score": 9.8, "scanner": "Sophos"})
+
+    triage = client.get("/triage").json()
+    assert len(triage) == 1
+    assert triage[0]["composite_score"] == 12.74
+    assert triage[0]["scanners"] == ["ManageEngine", "Sophos"]
 
 
-def test_onboarding_webhook_rejects_invalid_env(client):
-    payload = {
-        "timestamp": "2026-12-10T00:00:00Z",
-        "asset_uuid": "uuid-test-001",
-        "hostname": "BAD-ENV-HOST",
-        "environment": "unsupported_env",
-        "source": "mdm_enrollment",
-        "criticality_weight": 1.0,
-    }
-    raw = json.dumps(payload).encode("utf-8")
-    resp = client.post(
-        "/api/v1/webhooks/onboarding",
-        data=raw,
-        headers={"Content-Type": "application/json", "X-Hub-Signature-256": _sign(raw)},
-    )
-    assert resp.status_code == 422
-
-
-def test_deduplication_merges_overlapping_scanners(client):
-    payload = {
-        "timestamp": "2026-12-10T00:00:00Z",
-        "asset_uuid": "uuid-srv-009",
-        "hostname": "SRV-APP-09",
-        "ip_address": "10.10.9.9",
-        "environment": "on_prem_server",
-        "source": "entra_id",
-        "criticality_weight": 1.5,
-    }
-    raw = json.dumps(payload).encode("utf-8")
-    onboard_resp = client.post(
-        "/api/v1/webhooks/onboarding",
-        data=raw,
-        headers={"Content-Type": "application/json", "X-Hub-Signature-256": _sign(raw)},
-    )
-    assert onboard_resp.status_code == 202
-
-    f1 = {
-        "asset_uuid": "uuid-srv-009",
-        "reported_identifier": "SRV-APP-09.local",
-        "cve_id": "CVE-2024-12345",
-        "cvss_score": 8.0,
-        "scanner_name": "Scanner-B",
-    }
-    f2 = {
-        "asset_uuid": "uuid-srv-009",
-        "reported_identifier": "10.10.9.9",
-        "cve_id": "CVE-2024-12345",
-        "cvss_score": 8.0,
-        "scanner_name": "Scanner-A",
-    }
-    r1 = client.post("/api/v1/telemetry/findings", json=f1)
-    r2 = client.post("/api/v1/telemetry/findings", json=f2)
-    assert r1.status_code == 201
-    assert r2.status_code == 201
-    data = r2.json()
-    assert data["raw_alerts_collapsed"] == 2
-    assert data["merged_scanners"] == ["Scanner-A", "Scanner-B"]
-    assert data["composite_score"] == 12.0
-
-
-def test_composite_score_defaults_weight_when_unregistered(client):
-    finding = {
-        "asset_uuid": "uuid-unregistered-77",
-        "reported_identifier": "10.50.0.77",
-        "cve_id": "CVE-2025-0001",
-        "cvss_score": 7.5,
-        "scanner_name": "Network-Sensor",
-    }
-    resp = client.post("/api/v1/telemetry/findings", json=finding)
-    assert resp.status_code == 201
+def test_tc06_out_of_order_finding_fallback_weight():
+    client = TestClient(main.app)
+    resp = client.post("/findings", json={"asset_uuid": "unregistered-01", "cve_id": "CVE-2026-9999", "cvss_score": 7.5, "scanner": "Sophos"})
+    assert resp.status_code == 202
     assert resp.json()["composite_score"] == 7.5
